@@ -1,0 +1,689 @@
+{
+	"name": "pl_metadata_driven",
+	"properties": {
+		"activities": [
+			{
+				"name": "Lookup1",
+				"type": "Lookup",
+				"dependsOn": [],
+				"policy": {
+					"timeout": "0.12:00:00",
+					"retry": 0,
+					"retryIntervalInSeconds": 30,
+					"secureOutput": false,
+					"secureInput": false
+				},
+				"userProperties": [],
+				"typeProperties": {
+					"source": {
+						"type": "AzureSqlSource",
+						"sqlReaderQuery": "select * from ConfigDetails where  IsActive = 1",
+						"queryTimeout": "02:00:00",
+						"partitionOption": "None"
+					},
+					"dataset": {
+						"referenceName": "db_sink_lookup",
+						"type": "DatasetReference"
+					},
+					"firstRowOnly": false
+				}
+			},
+			{
+				"name": "ForEach1",
+				"type": "ForEach",
+				"dependsOn": [
+					{
+						"activity": "Lookup1",
+						"dependencyConditions": [
+							"Succeeded"
+						]
+					}
+				],
+				"userProperties": [],
+				"typeProperties": {
+					"items": {
+						"value": "@activity('Lookup1').output.value",
+						"type": "Expression"
+					},
+					"activities": [
+						{
+							"name": "If Condition1",
+							"type": "IfCondition",
+							"dependsOn": [],
+							"userProperties": [],
+							"typeProperties": {
+								"expression": {
+									"value": "@equals(item().LoadType,'Full')",
+									"type": "Expression"
+								},
+								"ifFalseActivities": [
+									{
+										"name": "Copy data2",
+										"type": "Copy",
+										"dependsOn": [],
+										"policy": {
+											"timeout": "0.12:00:00",
+											"retry": 0,
+											"retryIntervalInSeconds": 30,
+											"secureOutput": false,
+											"secureInput": false
+										},
+										"userProperties": [],
+										"typeProperties": {
+											"source": {
+												"type": "AzureSqlSource",
+												"sqlReaderQuery": {
+													"value": "@concat(\n'SELECT * FROM ',\nitem().SourceSchema,\n'.',\nitem().SourceTable,\n' WHERE ',\nitem().WatermarkColumn,\n' > ''',\nitem().WatermarkValue,\n''''\n)",
+													"type": "Expression"
+												},
+												"queryTimeout": "02:00:00",
+												"partitionOption": "None"
+											},
+											"sink": {
+												"type": "AzureSqlSink",
+												"writeBehavior": "upsert",
+												"upsertSettings": {
+													"useTempDB": true,
+													"keys": {
+														"value": "@createArray(item().KeyColumn)",
+														"type": "Expression"
+													}
+												},
+												"sqlWriterUseTableLock": false,
+												"disableMetricsCollection": false
+											},
+											"enableStaging": false,
+											"translator": {
+												"type": "TabularTranslator",
+												"typeConversion": true,
+												"typeConversionSettings": {
+													"allowDataTruncation": true,
+													"treatBooleanAsNumber": false
+												}
+											}
+										},
+										"inputs": [
+											{
+												"referenceName": "db_source_sql_copy",
+												"type": "DatasetReference",
+												"parameters": {
+													"SourceSchema": "dbo",
+													"SourceTable": "table"
+												}
+											}
+										],
+										"outputs": [
+											{
+												"referenceName": "Targetdb",
+												"type": "DatasetReference",
+												"parameters": {
+													"TargetSchema": {
+														"value": "@item().TargetSchema",
+														"type": "Expression"
+													},
+													"TargetTable": {
+														"value": "@item().TargetTable",
+														"type": "Expression"
+													}
+												}
+											}
+										]
+									},
+									{
+										"name": "Script1",
+										"type": "Script",
+										"dependsOn": [
+											{
+												"activity": "Copy data2",
+												"dependencyConditions": [
+													"Succeeded"
+												]
+											}
+										],
+										"policy": {
+											"timeout": "0.12:00:00",
+											"retry": 0,
+											"retryIntervalInSeconds": 30,
+											"secureOutput": false,
+											"secureInput": false
+										},
+										"userProperties": [],
+										"linkedServiceName": {
+											"referenceName": "targetsql",
+											"type": "LinkedServiceReference"
+										},
+										"typeProperties": {
+											"scripts": [
+												{
+													"type": "Query",
+													"text": {
+														"value": "@concat(\r\n    'UPDATE dbo.ConfigDetails SET WatermarkValue = (SELECT MAX(',\r\n    item().WatermarkColumn,\r\n    ') FROM ',\r\n    item().TargetSchema,\r\n    '.',\r\n    item().TargetTable,\r\n    ') WHERE TargetTable = ''',\r\n    item().TargetTable,\r\n    ''''\r\n)",
+														"type": "Expression"
+													}
+												}
+											],
+											"scriptBlockExecutionTimeout": "02:00:00"
+										}
+									},
+									{
+										"name": "failure_sp_incremental",
+										"type": "SqlServerStoredProcedure",
+										"dependsOn": [
+											{
+												"activity": "Copy data2",
+												"dependencyConditions": [
+													"Failed"
+												]
+											}
+										],
+										"policy": {
+											"timeout": "0.12:00:00",
+											"retry": 0,
+											"retryIntervalInSeconds": 30,
+											"secureOutput": false,
+											"secureInput": false
+										},
+										"userProperties": [],
+										"typeProperties": {
+											"storedProcedureName": "[dbo].[usp_InsertErrorLog]",
+											"storedProcedureParameters": {
+												"EndTime": {
+													"value": {
+														"value": "@utcNow()",
+														"type": "Expression"
+													},
+													"type": "DateTime"
+												},
+												"ErrorCode": {
+													"value": {
+														"value": "@activity('Copy data2').output.errors[0].Code",
+														"type": "Expression"
+													},
+													"type": "String"
+												},
+												"ErrorMessage": {
+													"value": {
+														"value": "@activity('Copy data2').output.errors[0].Message",
+														"type": "Expression"
+													},
+													"type": "String"
+												},
+												"ExecutionStatus": {
+													"value": {
+														"value": "@activity('Copy data2').output.executionDetails[0].status",
+														"type": "Expression"
+													},
+													"type": "String"
+												},
+												"FailureActivity": {
+													"value": {
+														"value": "@activity('Copy data2').output.errors[1].FailureInitiator",
+														"type": "Expression"
+													},
+													"type": "String"
+												},
+												"LoadType": {
+													"value": {
+														"value": "@item().LoadType",
+														"type": "Expression"
+													},
+													"type": "String"
+												},
+												"PipelineName": {
+													"value": {
+														"value": "@pipeline().Pipeline",
+														"type": "Expression"
+													},
+													"type": "String"
+												},
+												"RowsCopied": {
+													"value": {
+														"value": "@activity('Copy data2').output.rowsCopied",
+														"type": "Expression"
+													},
+													"type": "Int32"
+												},
+												"RowsRead": {
+													"value": {
+														"value": "@activity('Copy data2').output.rowsRead",
+														"type": "Expression"
+													},
+													"type": "Int32"
+												},
+												"RunID": {
+													"value": {
+														"value": "@pipeline().RunId",
+														"type": "Expression"
+													},
+													"type": "String"
+												},
+												"SourceTable": {
+													"value": {
+														"value": "@item().SourceTable",
+														"type": "Expression"
+													},
+													"type": "String"
+												},
+												"StartTime": {
+													"value": {
+														"value": "@activity('Copy data2').output.executionDetails[0].start",
+														"type": "Expression"
+													},
+													"type": "DateTime"
+												},
+												"TargetTable": {
+													"value": {
+														"value": "@item().TargetTable",
+														"type": "Expression"
+													},
+													"type": "String"
+												}
+											}
+										},
+										"linkedServiceName": {
+											"referenceName": "targetsql",
+											"type": "LinkedServiceReference"
+										}
+									},
+									{
+										"name": "success_sp_incremental",
+										"type": "SqlServerStoredProcedure",
+										"dependsOn": [
+											{
+												"activity": "Copy data2",
+												"dependencyConditions": [
+													"Succeeded"
+												]
+											}
+										],
+										"policy": {
+											"timeout": "0.12:00:00",
+											"retry": 0,
+											"retryIntervalInSeconds": 30,
+											"secureOutput": false,
+											"secureInput": false
+										},
+										"userProperties": [],
+										"typeProperties": {
+											"storedProcedureName": "[dbo].[usp_InsertSuccessLog]",
+											"storedProcedureParameters": {
+												"EndTime": {
+													"value": {
+														"value": "@utcNow()",
+														"type": "Expression"
+													},
+													"type": "DateTime"
+												},
+												"ExecutionStatus": {
+													"value": {
+														"value": "@activity('Copy data2').output.executionDetails[0].status",
+														"type": "Expression"
+													},
+													"type": "String"
+												},
+												"LoadType": {
+													"value": {
+														"value": "@item().LoadType",
+														"type": "Expression"
+													},
+													"type": "String"
+												},
+												"PipelineName": {
+													"value": {
+														"value": "@pipeline().Pipeline",
+														"type": "Expression"
+													},
+													"type": "String"
+												},
+												"RowsCopied": {
+													"value": {
+														"value": "@activity('Copy data2').output.rowsCopied",
+														"type": "Expression"
+													},
+													"type": "Int32"
+												},
+												"RowsRead": {
+													"value": {
+														"value": "@activity('Copy data2').output.rowsRead",
+														"type": "Expression"
+													},
+													"type": "Int32"
+												},
+												"RunID": {
+													"value": {
+														"value": "@pipeline().RunId",
+														"type": "Expression"
+													},
+													"type": "String"
+												},
+												"SourceTable": {
+													"value": {
+														"value": "@item().SourceTable",
+														"type": "Expression"
+													},
+													"type": "String"
+												},
+												"StartTime": {
+													"value": {
+														"value": "@activity('Copy data2').output.executionDetails[0].start",
+														"type": "Expression"
+													},
+													"type": "DateTime"
+												},
+												"TargetTable": {
+													"value": {
+														"value": "@item().TargetTable",
+														"type": "Expression"
+													},
+													"type": "String"
+												}
+											}
+										},
+										"linkedServiceName": {
+											"referenceName": "targetsql",
+											"type": "LinkedServiceReference"
+										}
+									}
+								],
+								"ifTrueActivities": [
+									{
+										"name": "Copy data1",
+										"type": "Copy",
+										"dependsOn": [],
+										"policy": {
+											"timeout": "0.12:00:00",
+											"retry": 0,
+											"retryIntervalInSeconds": 30,
+											"secureOutput": false,
+											"secureInput": false
+										},
+										"userProperties": [],
+										"typeProperties": {
+											"source": {
+												"type": "AzureSqlSource",
+												"queryTimeout": "02:00:00",
+												"partitionOption": "None"
+											},
+											"sink": {
+												"type": "AzureSqlSink",
+												"preCopyScript": {
+													"value": "@concat('truncate table ',item().TargetSchema,'.',item().TargetTable)",
+													"type": "Expression"
+												},
+												"writeBehavior": "insert",
+												"sqlWriterUseTableLock": false
+											},
+											"enableStaging": false,
+											"translator": {
+												"type": "TabularTranslator",
+												"typeConversion": true,
+												"typeConversionSettings": {
+													"allowDataTruncation": true,
+													"treatBooleanAsNumber": false
+												}
+											}
+										},
+										"inputs": [
+											{
+												"referenceName": "db_source_sql_copy",
+												"type": "DatasetReference",
+												"parameters": {
+													"SourceSchema": {
+														"value": "@item().SourceSchema",
+														"type": "Expression"
+													},
+													"SourceTable": {
+														"value": "@item().SourceTable",
+														"type": "Expression"
+													}
+												}
+											}
+										],
+										"outputs": [
+											{
+												"referenceName": "Targetdb",
+												"type": "DatasetReference",
+												"parameters": {
+													"TargetSchema": {
+														"value": "@item().TargetSchema",
+														"type": "Expression"
+													},
+													"TargetTable": {
+														"value": "@item().TargetTable",
+														"type": "Expression"
+													}
+												}
+											}
+										]
+									},
+									{
+										"name": "success_sp_full",
+										"type": "SqlServerStoredProcedure",
+										"dependsOn": [
+											{
+												"activity": "Copy data1",
+												"dependencyConditions": [
+													"Succeeded"
+												]
+											}
+										],
+										"policy": {
+											"timeout": "0.12:00:00",
+											"retry": 0,
+											"retryIntervalInSeconds": 30,
+											"secureOutput": false,
+											"secureInput": false
+										},
+										"userProperties": [],
+										"typeProperties": {
+											"storedProcedureName": "[dbo].[usp_InsertSuccessLog]",
+											"storedProcedureParameters": {
+												"EndTime": {
+													"value": {
+														"value": "@utcNow()",
+														"type": "Expression"
+													},
+													"type": "DateTime"
+												},
+												"ExecutionStatus": {
+													"value": {
+														"value": "@activity('Copy data1').output.executionDetails[0].status",
+														"type": "Expression"
+													},
+													"type": "String"
+												},
+												"LoadType": {
+													"value": {
+														"value": "@item().LoadType",
+														"type": "Expression"
+													},
+													"type": "String"
+												},
+												"PipelineName": {
+													"value": {
+														"value": "@pipeline().Pipeline",
+														"type": "Expression"
+													},
+													"type": "String"
+												},
+												"RowsCopied": {
+													"value": {
+														"value": "@activity('Copy data1').output.rowsRead",
+														"type": "Expression"
+													},
+													"type": "Int32"
+												},
+												"RowsRead": {
+													"value": {
+														"value": "@activity('Copy data1').output.rowsCopied",
+														"type": "Expression"
+													},
+													"type": "Int32"
+												},
+												"RunID": {
+													"value": {
+														"value": "@pipeline().RunId",
+														"type": "Expression"
+													},
+													"type": "String"
+												},
+												"SourceTable": {
+													"value": {
+														"value": "@item().SourceTable",
+														"type": "Expression"
+													},
+													"type": "String"
+												},
+												"StartTime": {
+													"value": {
+														"value": "@activity('Copy data1').output.executionDetails[0].start",
+														"type": "Expression"
+													},
+													"type": "DateTime"
+												},
+												"TargetTable": {
+													"value": {
+														"value": "@item().TargetTable",
+														"type": "Expression"
+													},
+													"type": "String"
+												}
+											}
+										},
+										"linkedServiceName": {
+											"referenceName": "targetsql",
+											"type": "LinkedServiceReference"
+										}
+									},
+									{
+										"name": "error_sp_full",
+										"type": "SqlServerStoredProcedure",
+										"dependsOn": [
+											{
+												"activity": "Copy data1",
+												"dependencyConditions": [
+													"Failed"
+												]
+											}
+										],
+										"policy": {
+											"timeout": "0.12:00:00",
+											"retry": 0,
+											"retryIntervalInSeconds": 30,
+											"secureOutput": false,
+											"secureInput": false
+										},
+										"userProperties": [],
+										"typeProperties": {
+											"storedProcedureName": "[dbo].[usp_InsertErrorLog]",
+											"storedProcedureParameters": {
+												"EndTime": {
+													"value": {
+														"value": "@utcNow()",
+														"type": "Expression"
+													},
+													"type": "DateTime"
+												},
+												"ErrorCode": {
+													"value": {
+														"value": "@activity('Copy data1').output.errors[0].Code",
+														"type": "Expression"
+													},
+													"type": "String"
+												},
+												"ErrorMessage": {
+													"value": {
+														"value": "@activity('Copy data1').output.errors[0].Message",
+														"type": "Expression"
+													},
+													"type": "String"
+												},
+												"ExecutionStatus": {
+													"value": {
+														"value": "@activity('Copy data1').output.executionDetails[0].status",
+														"type": "Expression"
+													},
+													"type": "String"
+												},
+												"FailureActivity": {
+													"value": {
+														"value": "@activity('Copy data1').output.errors[1].FailureInitiator",
+														"type": "Expression"
+													},
+													"type": "String"
+												},
+												"LoadType": {
+													"value": {
+														"value": "@item().LoadType",
+														"type": "Expression"
+													},
+													"type": "String"
+												},
+												"PipelineName": {
+													"value": {
+														"value": "@pipeline().Pipeline",
+														"type": "Expression"
+													},
+													"type": "String"
+												},
+												"RowsCopied": {
+													"value": {
+														"value": "@activity('Copy data1').output.rowsCopied",
+														"type": "Expression"
+													},
+													"type": "Int32"
+												},
+												"RowsRead": {
+													"value": {
+														"value": "@activity('Copy data1').output.rowsRead",
+														"type": "Expression"
+													},
+													"type": "Int32"
+												},
+												"RunID": {
+													"value": {
+														"value": "@pipeline().RunId",
+														"type": "Expression"
+													},
+													"type": "String"
+												},
+												"SourceTable": {
+													"value": {
+														"value": "@item().SourceTable",
+														"type": "Expression"
+													},
+													"type": "String"
+												},
+												"StartTime": {
+													"value": {
+														"value": "@activity('Copy data1').output.executionDetails[0].start",
+														"type": "Expression"
+													},
+													"type": "DateTime"
+												},
+												"TargetTable": {
+													"value": {
+														"value": "@item().TargetTable",
+														"type": "Expression"
+													},
+													"type": "String"
+												}
+											}
+										},
+										"linkedServiceName": {
+											"referenceName": "targetsql",
+											"type": "LinkedServiceReference"
+										}
+									}
+								]
+							}
+						}
+					]
+				}
+			}
+		],
+		"annotations": [],
+		"lastPublishTime": "2026-12-18T16:44:52Z"
+	},
+	"type": "Microsoft.DataFactory/factories/pipelines"
+}

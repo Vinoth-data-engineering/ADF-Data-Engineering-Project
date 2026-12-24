@@ -1,0 +1,16 @@
+{
+	"name": "ADFDEMOPROGRAMSTART",
+	"properties": {
+		"trustModeClaimForMi": {
+			"value": "Disabled",
+			"editable": true,
+			"isExplicitlySet": false
+		}
+	},
+	"location": "southindia",
+	"identity": {
+		"type": "SystemAssigned",
+		"principalId": "ae29c29b-6494-490f-b144-046d2d042192",
+		"tenantId": "7feba228-2410-4d3e-876e-c9fb04dce9ef"
+	}
+}
